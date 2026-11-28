@@ -84,7 +84,10 @@ const fail = msg => { throw new GameError(msg); };
 const NOISE = /karaok|cover|tribute|homenaje|in the style of|made famous|originally performed|lullaby|8.?bit|piano version|versi[oó]n instrumental|remake|backing track/i;
 const isNoise = t => NOISE.test(t.title || '') || NOISE.test((t.artist && t.artist.name) || '') || NOISE.test((t.album && t.album.title) || '');
 
+// Deezer bloquea las IP de Render (403): tras un bloqueo no se reintenta en 10 min y los móviles van directos
+let dzBlockedUntil = 0;
 async function dz(p) {
+  if (Date.now() < dzBlockedUntil) throw new Error('Deezer bloquea al servidor');
   for (let i = 0; i < 3; i++) {
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), 8000);
@@ -92,7 +95,10 @@ async function dz(p) {
       const r = await fetch('https://api.deezer.com' + p, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; HitsUp/0.1)', 'Accept': 'application/json' } });
       const text = await r.text();
       let d;
-      try { d = JSON.parse(text); } catch (e) { throw new Error(`Deezer HTTP ${r.status}: ${text.slice(0, 160)}`); }
+      try { d = JSON.parse(text); } catch (e) {
+        if (r.status === 403 || r.status === 429) dzBlockedUntil = Date.now() + 10 * 60 * 1000;
+        throw new Error(`Deezer HTTP ${r.status}: ${text.slice(0, 160)}`);
+      }
       if (d && d.error) {
         if (d.error.code === 4) { await new Promise(r => setTimeout(r, 1200)); continue; }
         throw new Error(d.error.message || 'Deezer error');
@@ -182,7 +188,8 @@ async function spotifyLink(song) {
   if (out.found) spCache.set(id, out); // los fallos no se guardan: se reintenta la próxima vez
   return out;
 }
-const spotifyMode = room => room.music === 'spotify';
+const SPOTIFY_ON = process.env.SPOTIFY_MODE === '1'; // modo experimental, oculto por defecto
+const spotifyMode = room => SPOTIFY_ON && room.music === 'spotify';
 // El móvil puede encontrar el enlace por su cuenta (desde su conexión) y enviarlo
 function setSpotifyLink(room, p, songId, url) {
   url = String(url || '').split('?')[0];
@@ -367,6 +374,7 @@ function startR24(room) {
   room.phase = 'r24';
   room.groups.forEach(g => { g.fichas = T.FICHAS; });
   const deck = shuffle(room.deck.map(s => ({ ...s })));
+  if (MOCK && process.env.MOCK_STALE === '1') deck.forEach(s => { s.preview = '/expired.wav?id=' + s.id; }); // prueba: fragmentos caducados
   room.r24 = { deck, current: null, step: 'ready', hits: 0, lastHit: null, falta: null, faltaResult: null, summary: null };
   if (room.carry) { setupTurn(room, room.carry.groupIdx, room.carry.remainingMs); room.carry = null; }
   else setupTurn(room, room.nextGroup % room.groups.length, null);
@@ -583,7 +591,7 @@ async function handleAction(room, p, a) {
     }
     case 'setMusic': {
       needHost(); if (room.phase !== 'lobby') fail('La música se elige antes de empezar');
-      room.music = a.music === 'spotify' ? 'spotify' : 'deezer';
+      room.music = a.music === 'spotify' && SPOTIFY_ON ? 'spotify' : 'deezer';
       break;
     }
     case 'joinGroup': {
@@ -645,6 +653,13 @@ async function handleAction(room, p, a) {
     case 'propose': await r1Propose(room, p, a.song); break;
     case 'cueStart': r1CueStart(room, p); break;
     case 'spLink': setSpotifyLink(room, p, a.songId, a.url); break;
+    case 'cardPreview': {
+      const q = room.r24, u = String(a.url || '');
+      if (!q || !q.current || q.clueGiverId !== p.id || q.current.drawId !== a.drawId) return;
+      if (!/^https:\/\/[a-z0-9.-]+\.dzcdn\.net\/[^\s"'<>]+$/i.test(u) && !(MOCK && /\/mock\.wav(\?[\w=&]*)?$/.test(u))) fail('Fragmento no válido');
+      q.current.previewUrl = u; q.current.preview = u;
+      break;
+    }
     case 'buzz': r1Buzz(room, p); break;
     case 'keep': r1Keep(room, p, !!a.keep); break;
     case 'judge': r1Judge(room, p, a.verdict === 'title' ? 'title' : a.verdict === 'artist' ? 'artist' : 'fail'); break;
@@ -664,7 +679,7 @@ async function handleAction(room, p, a) {
 const pub = s => s && { id: s.id, title: s.title, artist: s.artist, cover: s.cover };
 function view(room, p) {
   const v = {
-    now: now(), code: room.code, phase: room.phase, round: room.round, quota: room.quota, music: room.music, deckSize: room.deck.length, deckIds: room.deck.map(s => s.id), hostId: room.hostId,
+    now: now(), code: room.code, phase: room.phase, round: room.round, quota: room.quota, music: spotifyMode(room) ? 'spotify' : 'deezer', spotifyAvail: SPOTIFY_ON, deckSize: room.deck.length, deckIds: room.deck.map(s => s.id), hostId: room.hostId,
     groups: room.groups.map(g => ({
       id: g.id, name: g.name, color: g.color, score: g.score, fichas: g.fichas, inDeck: inDeck(room, g.id),
       players: groupPlayers(room, g.id).map(pl => ({ id: pl.id, name: pl.name, online: pl.conns.size > 0 }))
@@ -865,7 +880,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const r = await searchSongs(url.searchParams.get('q'));
         return json(res, 200, Array.isArray(r) ? { results: r, hidden: 0 } : r);
-      } catch (e) { console.error('search', e.message); return json(res, 502, { error: 'No se pudo buscar en Deezer', detail: String(e.message || e).slice(0, 300) }); }
+      } catch (e) { if (Date.now() >= dzBlockedUntil) console.error('search', e.message); return json(res, 502, { error: 'No se pudo buscar en Deezer', blocked: Date.now() < dzBlockedUntil, detail: String(e.message || e).slice(0, 300) }); }
     }
     if (req.method === 'GET' && p === '/api/splink') { // diagnóstico del enlace de Spotify
       const id = String(url.searchParams.get('id') || '');
@@ -876,7 +891,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && p === '/api/preview') {
       const u = await freshPreview(url.searchParams.get('id'));
-      return json(res, 200, { preview: u });
+      return json(res, 200, { preview: u, blocked: !u && Date.now() < dzBlockedUntil });
     }
 
     if (MOCK && req.method === 'GET' && p === '/mock.wav') { res.writeHead(200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'none' }); return res.end(getMockWav()); }
@@ -888,7 +903,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-setInterval(() => { rooms.forEach(room => { room.tvConns.forEach(r => { try { r.write(': ping\n\n'); } catch (e) {} }); room.players.forEach(p => p.conns.forEach(r => { try { r.write(': ping\n\n'); } catch (e) {} })); }); }, 15000);
+setInterval(() => { rooms.forEach(room => { room.tvConns.forEach(r => { try { r.write('event: ping\ndata: 1\n\n'); } catch (e) {} }); room.players.forEach(p => p.conns.forEach(r => { try { r.write('event: ping\ndata: 1\n\n'); } catch (e) {} })); }); }, 15000);
 
 if (require.main === module) server.listen(PORT, () => {
   console.log(`\n  Hit's Up está en marcha${MOCK ? ' [Deezer simulado]' : ''}`);
@@ -898,3 +913,7 @@ if (require.main === module) server.listen(PORT, () => {
   console.log('\n  Deja esta ventana abierta mientras jugáis. Para parar: Ctrl+C\n');
 });
 module.exports = { server, rooms, T };
+
+// Que un error inesperado no tumbe la partida
+process.on('uncaughtException', e => console.error('uncaught', e));
+process.on('unhandledRejection', e => console.error('unhandled', e));

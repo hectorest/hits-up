@@ -1,6 +1,7 @@
 'use strict';
 // Partida simulada completa contra el servidor (Deezer simulado, tiempos acelerados).
 process.env.DEEZER_MOCK = '1';
+process.env.SPOTIFY_MODE = '1'; // el modo experimental se prueba aunque esté oculto
 const { server, T } = require('../server.js');
 // Acelerar tiempos para la prueba
 Object.assign(T, { CELEBRATE: 150, PREVIEW: 3000, ANSWER: 800, JUDGE_MAX: 1500, REVEAL_HIT: 300, KEEP_DECIDE: 700, REVEAL_SHORT: 200, BONUS: 1500, REVEAL: 300, TURN: { 2: 2500, 3: 8000, 4: 2500 }, TURN_END: 300, FALTA: 1500, DECK_TOTAL: 6, CARRY_MIN: 300, HIT_WINDOW: 400 });
@@ -21,7 +22,7 @@ function listen(url, onState) {
       while (true) {
         const { value, done } = await reader.read(); if (done) break;
         buf += dec.decode(value, { stream: true });
-        let i; while ((i = buf.indexOf('\n\n')) >= 0) { const chunk = buf.slice(0, i); buf = buf.slice(i + 2); const line = chunk.split('\n').find(l => l.startsWith('data: ')); if (line) onState(JSON.parse(line.slice(6))); }
+        let i; while ((i = buf.indexOf('\n\n')) >= 0) { const chunk = buf.slice(0, i); buf = buf.slice(i + 2); const line = chunk.split('\n').find(l => l.startsWith('data: ')); if (line && !chunk.startsWith('event: ')) onState(JSON.parse(line.slice(6))); }
       }
     } catch (e) {}
   })();

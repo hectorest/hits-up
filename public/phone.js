@@ -16,7 +16,6 @@
   const audio = new Audio();
   window.__phoneAudio = audio; // para las pruebas automáticas
   HU.fadeOut(audio);
-  window.__huAudio = audio; // para las pruebas automáticas
   let playingKey = null, cardDrawId = null;
   const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
   let unlocked = false;
@@ -145,12 +144,12 @@
     }).join('');
     const host = me.isHost ? `<div class="host"><div class="mut" style="font-size:12px;text-transform:uppercase;letter-spacing:.08em;font-weight:600">Eres el anfitrión</div>
         <div class="field"><label>Número de grupos</label><div class="seg">${[2, 3, 4, 5].map(n => `<button type="button" class="${s.groups.length === n ? 'on' : ''}" data-act="setGroups" data-arg="${n}">${n}</button>`).join('')}</div></div>
-        <div class="field"><label>Música</label><div class="seg" style="grid-template-columns:1fr 1fr">
+        ${!s.spotifyAvail ? '' : `<div class="field"><label>Música</label><div class="seg" style="grid-template-columns:1fr 1fr">
           <button type="button" class="${s.music !== 'spotify' ? 'on' : ''}" data-act="setMusic" data-arg="deezer">Fragmentos</button>
           <button type="button" class="${s.music === 'spotify' ? 'on' : ''}" data-act="setMusic" data-arg="spotify">App de Spotify</button></div>
           <div class="mut" style="font-size:13px;line-height:1.45">${s.music === 'spotify'
             ? 'Canción entera en la app de Spotify del móvil de quien la pone (con Premium, sin anuncios). Conectad ese móvil a un altavoz. La tele no suena.'
-            : '30 segundos de cada canción. Suenan en la tele y el juego las pausa solo.'}</div></div>
+            : '30 segundos de cada canción. Suenan en la tele y el juego las pausa solo.'}</div></div>`}
         <button type="button" class="btn btn-acc btn-block" data-act="start">Empezar partida</button>
         <div class="mut" style="font-size:13px">Hacen falta al menos 2 grupos con jugadores. Los grupos vacíos se quitan al empezar.</div></div>`
       : `<div class="mut" style="font-size:14px">Cuando estéis todos, el anfitrión empezará la partida.${s.music === 'spotify' ? ' Música: app de Spotify. Tenla instalada y con la sesión iniciada.' : ''}</div>`;
@@ -421,10 +420,19 @@
     const c = s.phase === 'r24' && s.r24 && s.r24.step === 'playing' && s.me.id === s.r24.clueGiverId && s.r24.card;
     if (c && c.previewUrl) {
       if (c.drawId !== cardDrawId) {
-        cardDrawId = c.drawId;
-        audio.src = c.previewUrl;
-        audio.play().catch(() => {});
-        playingKey = 'card:' + c.drawId;
+        // El fragmento guardado en el mazo puede haber caducado (~15 min): se pide uno nuevo,
+        // se escucha y se pasa al servidor para que la tele lo tenga listo para el relevo
+        const drawId = c.drawId, songId = c.id;
+        cardDrawId = drawId;
+        playingKey = 'card:' + drawId;
+        audio.dataset.retried = '';
+        HU.freshPreview(songId).then(fresh => {
+          if (cardDrawId !== drawId) return;
+          const u = fresh || c.previewUrl;
+          audio.src = u;
+          audio.play().catch(() => {});
+          if (fresh && fresh !== c.previewUrl) post('/api/action', { room: code, pid, type: 'cardPreview', drawId, url: fresh });
+        });
       }
     } else if (playingKey && playingKey.startsWith('card')) { stopAudio(); cardDrawId = null; }
   }

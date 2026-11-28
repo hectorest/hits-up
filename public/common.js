@@ -4,24 +4,35 @@ window.HU = (() => {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const sNow = () => Date.now() + offset;
 
+  // Conexión en directo con el servidor. Se rehace sola si se corta, si el móvil
+  // vuelve de estar bloqueado o si deja de llegar el latido del servidor (cada 15 s).
   function connect(url, onState, onStatus) {
-    let es, closed = false;
+    let es, closed = false, last = Date.now(), retry = null;
     const open = () => {
+      clearTimeout(retry);
+      try { if (es) es.close(); } catch (e) {}
+      last = Date.now();
       es = new EventSource(url);
-      es.onopen = () => onStatus && onStatus(true);
+      es.onopen = () => { last = Date.now(); onStatus && onStatus(true); };
       es.onmessage = e => {
-        const s = JSON.parse(e.data);
+        last = Date.now();
+        let s; try { s = JSON.parse(e.data); } catch (err) { return; }
         offset = s.now - Date.now();
         s._recv = Date.now();
         onState(s);
       };
+      es.addEventListener('ping', () => { last = Date.now(); });
       es.onerror = () => {
         onStatus && onStatus(false);
-        if (es.readyState === 2 && !closed) setTimeout(open, 2500);
+        if (es.readyState === 2 && !closed) retry = setTimeout(open, 2000);
       };
     };
     open();
-    return () => { closed = true; es.close(); };
+    const watch = setInterval(() => { if (!closed && Date.now() - last > 40000) open(); }, 5000);
+    const onVis = () => { if (!closed && document.visibilityState === 'visible' && Date.now() - last > 12000) open(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('online', onVis);
+    return () => { closed = true; clearInterval(watch); clearTimeout(retry); document.removeEventListener('visibilitychange', onVis); try { es.close(); } catch (e) {} };
   }
   async function post(path, body) {
     try {
@@ -50,9 +61,14 @@ window.HU = (() => {
   const NOISE = /karaok|cover|tribute|homenaje|in the style of|made famous|originally performed|lullaby|8.?bit|piano version|versi[oó]n instrumental|remake|backing track/i;
   const isNoise = t => NOISE.test(t.title || '') || NOISE.test((t.artist && t.artist.name) || '') || NOISE.test((t.album && t.album.title) || '');
   const mapTrack = t => ({ id: String(t.id), title: t.title_short || t.title, artist: t.artist ? t.artist.name : '', album: t.album ? t.album.title : '', cover: t.album ? (t.album.cover_medium || t.album.cover) : '', preview: t.preview });
+  // Si el servidor no llega a Deezer (Render bloqueado), se va directo desde el navegador
+  let srvDz = true;
   async function search(q) {
-    const r = await get('/api/search?q=' + encodeURIComponent(q));
-    if (!r.error) return r;
+    if (srvDz) {
+      const r = await get('/api/search?q=' + encodeURIComponent(q));
+      if (!r.error) return r;
+      if (r.blocked || /Deezer/.test(r.error || '')) srvDz = false;
+    }
     try {
       const d = await dzDirect('/search?limit=25&q=' + encodeURIComponent(q));
       const ok = (d.data || []).filter(t => t.preview && t.readable !== false);
@@ -61,8 +77,11 @@ window.HU = (() => {
     } catch (e) { return { error: 'No se pudo buscar en Deezer' }; }
   }
   async function freshPreview(id) {
-    const r = await get('/api/preview?id=' + encodeURIComponent(id));
-    if (r && r.preview) return r.preview;
+    if (srvDz) {
+      const r = await get('/api/preview?id=' + encodeURIComponent(id));
+      if (r && r.preview) return r.preview;
+      if (r && r.blocked) srvDz = false;
+    }
     try { const t = await dzDirect('/track/' + encodeURIComponent(id)); return t && t.preview || null; } catch (e) { return null; }
   }
 

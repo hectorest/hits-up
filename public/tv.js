@@ -5,13 +5,24 @@
   audio.preload = 'auto';
   window.__huAudio = audio; // para las pruebas automáticas
   HU.fadeOut(audio);
-  let audioKey = null, retriedKey = null, songId = null;
+  let audioKey = null, audioUrl = null, retriedKey = null, songId = null;
+  const curAudio = s => s && ((s.phase === 'r1' && s.r1 && s.r1.audio) || (s.phase === 'r24' && s.r24 && s.r24.audio));
+  // Si el fragmento falla (caducado), se pide uno nuevo y se sigue desde donde tocaba
   audio.addEventListener('error', async () => {
     if (!audioKey || retriedKey === audioKey || !songId) return;
-    retriedKey = audioKey;
+    const key = audioKey; retriedKey = key;
     const fresh = await HU.freshPreview(songId);
-    if (fresh) { audio.src = fresh; if (S && S.r1 && S.r1.audio && S.r1.audio.playing) audio.play().catch(() => {}); }
+    if (!fresh || audioKey !== key) return;
+    audio.src = fresh; // audioUrl se mantiene: no se vuelve a poner el enlace caducado
+    const a = curAudio(S);
+    if (a && a.key === key && a.playing) {
+      const off = (a.offsetMs + (Date.now() - S._recv)) / 1000;
+      audio.addEventListener('loadedmetadata', () => { try { audio.currentTime = Math.max(0, off); } catch (e) {} }, { once: true });
+      audio.play().catch(() => {});
+    }
   });
+  // Mantener despierto el servidor gratuito de Render mientras la tele está abierta
+  setInterval(() => { fetch('/health', { cache: 'no-store' }).catch(() => {}); }, 4 * 60 * 1000);
   let S = null;
   let joinUrl = location.origin;
   if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
@@ -42,32 +53,43 @@
       code = r.code;
       history.replaceState(null, '', '/tv?c=' + code);
     }
-    connect('/api/events?tv=1&room=' + code, s => { S = s; render(s); syncAudio(s); },
-      ok => { document.getElementById('conn').textContent = ok ? '' : 'Reconectando…'; });
+    let fails = 0;
+    const stop = connect('/api/events?tv=1&room=' + code, s => { fails = 0; S = s; render(s); syncAudio(s); },
+      async ok => {
+        document.getElementById('conn').textContent = ok ? '' : 'Reconectando…';
+        if (ok || ++fails < 3) return;
+        fails = 0;
+        const r = await get('/api/room?code=' + code);
+        if (r && r.exists === false) { // el servidor se reinició y la sala se perdió
+          stop(); try { audio.pause(); } catch (e) {}
+          $tv.innerHTML = `<div class="center" style="gap:18px"><h1 style="font-size:48px">La sala se ha perdido</h1>
+            <p class="mut" style="font-size:22px">El servidor se ha reiniciado. Crea una sala nueva y volved a uniros con el código nuevo.</p>
+            <button class="btn btn-acc" style="font-size:24px;padding:18px 36px" onclick="location.href='/tv'">Crear sala nueva</button></div>`;
+        }
+      });
   }
 
   /* ---------------- Audio de la ronda 1 ---------------- */
   function syncAudio(s) {
-    const a = (s.phase === 'r1' && s.r1 && s.r1.audio) || (s.phase === 'r24' && s.r24 && s.r24.audio);
+    const a = curAudio(s);
     const pre = s.phase === 'r24' && s.r24 && s.r24.preload;
     if (!a || !a.url) {
       if (!audio.paused) audio.pause();
       audio._fadeEnd = 0;
-      if (pre && pre.url) { if (audioKey !== pre.key) { audioKey = pre.key; songId = null; audio.src = pre.url; try { audio.load(); } catch (e) {} } }
+      if (pre && pre.url) { if (audioKey !== pre.key || audioUrl !== pre.url) { audioKey = pre.key; audioUrl = pre.url; songId = null; audio.src = pre.url; try { audio.load(); } catch (e) {} } }
       else audioKey = null;
       return;
     }
     songId = a.songId;
     audio._fadeEnd = a.until ? Date.now() + (a.until - HU.sNow()) : 0;
-    const offset = (a.offsetMs + (Date.now() - s._recv)) / 1000;
-    if (audioKey !== a.key || (audio.src !== a.url && !audio.src.endsWith(a.url))) {
-      audioKey = a.key;
+    if (audioKey !== a.key || audioUrl !== a.url) {
+      audioKey = a.key; audioUrl = a.url;
       audio.src = a.url;
-      audio.currentTime = 0;
     }
     if (a.playing) {
       if (audio.paused) {
-        try { if (Math.abs(audio.currentTime - offset) > 0.6) audio.currentTime = offset; } catch (e) {}
+        const seek = () => { try { const o = (a.offsetMs + (Date.now() - s._recv)) / 1000; if (Math.abs(audio.currentTime - o) > 0.6) audio.currentTime = o; } catch (e) {} };
+        if (audio.readyState >= 1) seek(); else audio.addEventListener('loadedmetadata', seek, { once: true });
         audio.play().catch(() => {});
       }
     } else if (!audio.paused) audio.pause();

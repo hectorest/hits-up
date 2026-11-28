@@ -8,6 +8,18 @@ os.makedirs(OUT, exist_ok=True)
 PORT = 4011
 BASE = f'http://localhost:{PORT}'
 env = dict(os.environ, DEEZER_MOCK='1', HU_FAST='1', PORT=str(PORT))
+env['MOCK_STALE'] = '1'  # en las rondas 2-4 los fragmentos del mazo «caducan»: el móvil debe pedir otro
+
+import json as _json
+from urllib.parse import urlparse as _up, parse_qs as _pq
+def _fake_deezer(route):
+    u = _up(route.request.url); q = _pq(u.query); cb = q.get('callback', ['cb'])[0]
+    if u.path.startswith('/track/'):
+        tid = u.path.split('/')[-1]
+        d = {'id': int(tid), 'preview': 'http://localhost:%d/mock.wav?id=%s&fresh=1' % (PORT, tid)}
+    else:
+        d = {'data': []}
+    route.fulfill(status=200, content_type='application/javascript', body='%s(%s)' % (cb, _json.dumps(d)))
 srv = subprocess.Popen(['node', 'server.js'], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 time.sleep(1)
 errors = []
@@ -19,6 +31,7 @@ try:
     with sync_playwright() as p:
         b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--autoplay-policy=no-user-gesture-required'])
         tvc = b.new_context(viewport={'width': 1280, 'height': 720})
+        tvc.route('https://api.deezer.com/**', _fake_deezer)
         tv = tvc.new_page()
         tv.on('pageerror', lambda e: errors.append('TV: ' + str(e)))
         tv.goto(BASE + '/tv')
@@ -30,6 +43,7 @@ try:
         phones = {}
         for name in ['Ana', 'Bea', 'Carlos']:
             ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+            ctx.route('https://api.deezer.com/**', _fake_deezer)
             pg = ctx.new_page()
             pg.on('pageerror', lambda e, n=name: errors.append(n + ': ' + str(e)))
             pg.on('response', lambda r, n=name: print('HTTP', n, r.status, (r.request.post_data or '')[:90], r.text()[:120]) if '/api/action' in r.url and r.status != 200 else None)
@@ -155,6 +169,10 @@ try:
                             try:
                                 pg.wait_for_function('window.__phoneAudio && !window.__phoneAudio.paused && window.__phoneAudio.currentTime > 1.5', timeout=5000)
                                 ph_pos = pg.evaluate('window.__phoneAudio.currentTime')
+                                src_ok = 'fresh=1' in pg.evaluate('window.__phoneAudio.src')
+                                print('  %s Fragmento caducado: el móvil pide uno nuevo y suena' % ('✓' if src_ok else '✗'))
+                                tv_pre = tv.evaluate('window.__huAudio.src')
+                                print('  %s La tele precarga el fragmento nuevo para el relevo' % ('✓' if 'fresh=1' in tv_pre else '✗ ' + tv_pre))
                                 t0 = time.time()
                                 pg.click('[data-act=hit]')
                                 tv.wait_for_function('!window.__huAudio.paused && window.__huAudio.currentTime > 0', timeout=4000)
