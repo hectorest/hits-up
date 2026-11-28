@@ -176,6 +176,7 @@ try:
                                 t0 = time.time()
                                 pg.click('[data-act=hit]')
                                 tv.wait_for_function('!window.__huAudio.paused && window.__huAudio.currentTime > 0', timeout=4000)
+                                tv.wait_for_timeout(1500)  # margen para la corrección de punto
                                 tv_pos = tv.evaluate('window.__huAudio.currentTime'); dt = time.time() - t0
                                 ok = abs(tv_pos - (ph_pos + dt)) < 0.8
                                 print('  %s Relevo auriculares → tele: móvil en %.2f s, tele en %.2f s (%.2f s después)' % ('✓' if ok else '✗', ph_pos, tv_pos, dt))

@@ -21,6 +21,19 @@
       audio.play().catch(() => {});
     }
   });
+  // Corrección de punto: si la tele va desfasada más de 0,8 s respecto a donde debería ir
+  // (salto no aplicado porque el audio aún no estaba listo), se recoloca. Máx. 5 intentos por canción.
+  let fixKey = null, fixTries = 0;
+  setInterval(() => {
+    const a = curAudio(S);
+    if (!a || !a.playing || audio.paused || audio.readyState < 1) return;
+    if (fixKey !== a.key) { fixKey = a.key; fixTries = 0; }
+    const exp = (a.offsetMs + (Date.now() - S._recv)) / 1000;
+    const dur = isFinite(audio.duration) ? audio.duration : 30;
+    if (exp > dur - 0.5 || Math.abs(audio.currentTime - exp) < 0.8 || fixTries >= 5) return;
+    fixTries++;
+    try { audio.currentTime = exp; } catch (e) {}
+  }, 500);
   // Mantener despierto el servidor gratuito de Render mientras la tele está abierta
   setInterval(() => { fetch('/health', { cache: 'no-store' }).catch(() => {}); }, 4 * 60 * 1000);
   let S = null;

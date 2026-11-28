@@ -894,7 +894,13 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { preview: u, blocked: !u && Date.now() < dzBlockedUntil });
     }
 
-    if (MOCK && req.method === 'GET' && p === '/mock.wav') { res.writeHead(200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'none' }); return res.end(getMockWav()); }
+    if (MOCK && req.method === 'GET' && p === '/mock.wav') { // admite rangos, como el CDN de Deezer
+      const buf = getMockWav(), m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+      if (!m) { res.writeHead(200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': buf.length }); return res.end(buf); }
+      const start = m[1] ? +m[1] : 0, end = m[2] ? Math.min(+m[2], buf.length - 1) : buf.length - 1;
+      res.writeHead(206, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${buf.length}`, 'Content-Length': end - start + 1 });
+      return res.end(buf.subarray(start, end + 1));
+    }
     if (req.method === 'GET' && /^\/[\w.-]+\.(js|css|svg|png|ico)$/.test(p)) return serveFile(res, p.slice(1));
     json(res, 404, { error: 'No encontrado' });
   } catch (e) {
